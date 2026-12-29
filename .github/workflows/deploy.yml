@@ -1,0 +1,26 @@
+name: Deploy ClaimProof site to Azure
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Upload index.html to the Azure static website
+        env:
+          AZURE_STORAGE_KEY: ${{ secrets.AZURE_STORAGE_KEY }}
+        run: |
+          az storage blob upload \
+            --account-name claimproofprasanga \
+            --account-key "$AZURE_STORAGE_KEY" \
+            --container-name '$web' \
+            --name index.html \
+            --file index.html \
+            --content-type text/html \
+            --overwrite
