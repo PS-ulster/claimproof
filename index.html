@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ClaimProof</title>
+<style>
+  :root { --ink:#1b2a3a; --muted:#5d6b7a; --line:#d9e0e7; --brand:#0b5cad; --ok:#1a7f4b; --bad:#b3261e; --bg:#f4f7fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: Calibri, Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:var(--brand); color:#fff; padding:14px 24px; }
+  header h1 { margin:0; font-size:22px; }
+  header p { margin:2px 0 0; font-size:13px; opacity:.9; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px; display:grid; gap:20px; grid-template-columns: 1fr 1.4fr; }
+  @media (max-width:800px){ main{ grid-template-columns:1fr; } }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px; }
+  h2 { margin:0 0 12px; font-size:17px; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input[type=text], textarea { width:100%; padding:8px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  button { background:var(--brand); color:#fff; border:0; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; margin-top:12px; }
+  button.secondary { background:#fff; color:var(--brand); border:1px solid var(--brand); margin:0 6px 0 0; padding:5px 10px; font-size:13px; }
+  button.danger { color:var(--bad); border-color:var(--bad); }
+  button:disabled { opacity:.5; cursor:default; }
+  .status { margin-top:10px; font-size:13px; min-height:18px; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); }
+  .card { border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; display:flex; gap:12px; }
+  .card img { width:120px; height:90px; object-fit:cover; border-radius:6px; background:#eee; }
+  .meta { font-size:13px; flex:1; word-break:break-all; }
+  .meta b { font-size:14px; }
+  .tag { display:inline-block; font-size:11px; padding:2px 6px; border-radius:10px; background:#e7f0fa; color:var(--brand); margin-left:6px; }
+  .hash { font-family: Consolas, monospace; font-size:11px; color:var(--muted); }
+  .actions { margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ClaimProof</h1>
+  <p>Photo evidence that cannot be altered.</p>
+</header>
+
+<main>
+  <section id="upload">
+    <h2>Upload evidence (policyholder)</h2>
+    <label for="claim">Claim reference</label>
+    <input type="text" id="claim" value="CLM-1042">
+    <label for="file">Photo</label>
+    <input type="file" id="file" accept="image/*">
+    <label for="desc">Short description of the damage</label>
+    <textarea id="desc" rows="3"></textarea>
+    <button id="uploadBtn">Upload</button>
+    <div class="status" id="upStatus"></div>
+    <p style="font-size:12px;color:var(--muted)">Photos cannot be changed once uploaded. The browser creates a SHA-256 fingerprint before sending.</p>
+  </section>
+
+  <section id="view">
+    <h2>Evidence for claim (handler)</h2>
+    <input type="text" id="viewClaim" value="CLM-1042">
+    <button id="loadBtn">Load evidence</button>
+    <div class="status" id="viewStatus"></div>
+    <div id="list"></div>
+  </section>
+</main>
+
+<script>
+// ---- CONFIG: the two Logic App URLs are kept in THIS browser only (localStorage), never in the code/repo ----
+const CONFIG = { IUPS_URL: "", RAI_URL: "", UPD_URL: "", DEL_URL: "" };
+try { Object.assign(CONFIG, JSON.parse(localStorage.getItem("claimproofCfg") || "{}")); } catch (e) {}
+
+const $ = id => document.getElementById(id);
+const say = (el, msg, cls) => { el.textContent = msg; el.className = "status " + (cls || ""); };
+
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest("SHA-256", buffer);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function toBase64(buffer) {
+  let binary = ""; const bytes = new Uint8Array(buffer); const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+// Logic App URLs already contain "?api-version=...&sig=...", so extra params are appended with "&"
+const withParams = (url, params) => url + "&" + new URLSearchParams(params).toString();
+
+/* ---------- Connection settings (URLs stay in this browser) ---------- */
+(function () {
+  const d = document.createElement("details");
+  d.style.cssText = "margin:0 0 16px;padding:10px 14px;border:1px solid #cfd6e4;border-radius:8px;background:#fff";
+  d.open = !(CONFIG.IUPS_URL && CONFIG.RAI_URL && CONFIG.UPD_URL && CONFIG.DEL_URL);
+  d.innerHTML = `<summary style="cursor:pointer;font-weight:600">Connection settings (Logic App URLs)</summary>
+    <p style="font-size:13px;color:#555;margin:8px 0">Paste the HTTP POST URL of each Logic App. They are stored only in this browser.</p>
+    <input id="cfgIups" placeholder="Upload Logic App URL (claimproof-iups)" style="width:100%;margin:4px 0">
+    <input id="cfgRai" placeholder="Read Logic App URL (claimproof-rai)" style="width:100%;margin:4px 0">
+    <input id="cfgUpd" placeholder="Edit Logic App URL (claimproof-update)" style="width:100%;margin:4px 0">
+    <input id="cfgDel" placeholder="Remove Logic App URL (claimproof-delete)" style="width:100%;margin:4px 0">
+    <button id="cfgSave" type="button">Save settings</button> <span id="cfgMsg" style="font-size:13px"></span>`;
+  document.querySelector("main").prepend(d);
+  document.getElementById("cfgIups").value = CONFIG.IUPS_URL || "";
+  document.getElementById("cfgRai").value = CONFIG.RAI_URL || "";
+  document.getElementById("cfgUpd").value = CONFIG.UPD_URL || "";
+  document.getElementById("cfgDel").value = CONFIG.DEL_URL || "";
+  document.getElementById("cfgSave").onclick = () => {
+    CONFIG.IUPS_URL = document.getElementById("cfgIups").value.trim();
+    CONFIG.RAI_URL = document.getElementById("cfgRai").value.trim();
+    CONFIG.UPD_URL = document.getElementById("cfgUpd").value.trim();
+    CONFIG.DEL_URL = document.getElementById("cfgDel").value.trim();
+    try { localStorage.setItem("claimproofCfg", JSON.stringify(CONFIG)); } catch (e) {}
+    document.getElementById("cfgMsg").textContent = "Saved.";
+  };
+})();
+
+/* ---------- CREATE (POST to IUPS) ---------- */
+$("uploadBtn").onclick = async () => {
+  const st = $("upStatus"), file = $("file").files[0], claim = $("claim").value.trim();
+  if (!claim || !file) return say(st, "Enter a claim reference and choose a photo.", "bad");
+  $("uploadBtn").disabled = true;
+  try {
+    say(st, "Calculating SHA-256 fingerprint...");
+    const buf = await file.arrayBuffer();
+    const hash = await sha256Hex(buf);
+    say(st, "Uploading...");
+    const res = await fetch(CONFIG.IUPS_URL, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({
+        claim, fileName: file.name, contentType: file.type || "image/jpeg",
+        sha256: hash, description: $("desc").value, photoBase64: toBase64(buf)
+      })
+    });
+    if (!res.ok) throw new Error("Server replied " + res.status);
+    const out = await res.json().catch(() => ({}));
+    say(st, "Uploaded and locked. Record id: " + (out.id || "(created)") + " | hash " + hash.slice(0, 12) + "...", "ok");
+    $("viewClaim").value = claim; loadEvidence();
+  } catch (e) { say(st, "Upload failed: " + (e.message === "Failed to fetch" ? "browser blocked the request (check Connection settings / CORS)" : e.message), "bad"); }
+  $("uploadBtn").disabled = false;
+};
+
+/* ---------- READ (GET from RAI) ---------- */
+async function loadEvidence() {
+  const st = $("viewStatus"), claim = $("viewClaim").value.trim(), list = $("list");
+  list.innerHTML = ""; say(st, "Loading...");
+  try {
+    const res = await fetch(withParams(CONFIG.RAI_URL, { claim }));
+    if (!res.ok) throw new Error("Server replied " + res.status);
+    const items = await res.json();
+    say(st, items.length + " photo(s) for " + claim, "ok");
+    items.forEach(it => list.appendChild(renderCard(it, claim)));
+  } catch (e) { say(st, "Could not load: " + (e.message === "Failed to fetch" ? "browser blocked the request (check Connection settings / CORS)" : e.message), "bad"); }
+}
+$("loadBtn").onclick = loadEvidence;
+
+function renderCard(it, claim) {
+  const div = document.createElement("div"); div.className = "card";
+  const status = it.status || "active";
+  div.innerHTML = `
+    <img src="${it.sasUrl || ""}" alt="evidence photo">
+    <div class="meta">
+      <b>${esc(it.fileName || it.id)}</b><span class="tag">${esc(status)}</span><br>
+      Uploaded: ${esc(it.uploadedAt || "")}<br>
+      Note: <span class="note">${esc(it.note || it.description || "-")}</span><br>
+      <span class="hash">SHA-256: ${esc(it.sha256 || "")}</span>
+      <div class="actions">
+        <button class="secondary verify">Verify hash</button>
+        <button class="secondary edit">Edit note</button>
+        <button class="secondary danger del">Request removal</button>
+        <span class="vres"></span>
+      </div>
+    </div>`;
+  const vres = div.querySelector(".vres");
+
+  div.querySelector(".verify").onclick = async () => {
+    vres.textContent = "checking..."; vres.className = "vres";
+    try {
+      const buf = await (await fetch(it.sasUrl)).arrayBuffer();
+      const now = await sha256Hex(buf);
+      const same = now === it.sha256;
+      vres.textContent = same ? "Hash matches - unaltered" : "MISMATCH - file changed!";
+      vres.className = "vres " + (same ? "ok" : "bad");
+    } catch (e) { vres.textContent = "could not fetch photo"; vres.className = "vres bad"; }
+  };
+
+  // UPDATE - edits the note only (own Logic App, POST text/plain avoids CORS preflight)
+  div.querySelector(".edit").onclick = async () => {
+    const note = prompt("New note / status text:", it.note || it.description || "");
+    if (note === null) return;
+    try {
+      const res = await fetch(CONFIG.UPD_URL, {
+        method: "POST", headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ id: it.id, claim, note })
+      });
+      if (res.ok) loadEvidence(); else say($("viewStatus"), "Update failed: " + res.status, "bad");
+    } catch (e) { say($("viewStatus"), "Browser blocked the request (check Connection settings).", "bad"); }
+  };
+
+  // REMOVE - only flags the record; the retention policy keeps the file
+  div.querySelector(".del").onclick = async () => {
+    if (!confirm("Request removal of this photo? The file stays locked until retention ends.")) return;
+    try {
+      const res = await fetch(CONFIG.DEL_URL, {
+        method: "POST", headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ id: it.id, claim })
+      });
+      if (res.ok) loadEvidence(); else say($("viewStatus"), "Remove failed: " + res.status, "bad");
+    } catch (e) { say($("viewStatus"), "Browser blocked the request (check Connection settings).", "bad"); }
+  };
+  return div;
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c])); }
+</script>
+</body>
+</html>
